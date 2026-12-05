@@ -157,7 +157,7 @@ not a silent default. The `config.yaml` with your real values is
 | `AGENT_GIT_CREDENTIALS` | `git_credentials_file` | PAT store (git credential-store format) |
 | `AGENT_CONFIG` | — | explicit path to `config.yaml` |
 | `AGENT_BASE_BRANCH` | — | base branch for `worktree_classifier.py` (default: `origin/HEAD`, else `main`/`master`) |
-| `TMUX_LOCAL_SESSION` | — | session for bare window names in `tmux_local.sh` (default `main`) |
+| `TMUX_LOCAL_SESSION` | — | session for bare window names in `tmux_local.sh` (default: the caller's own tmux session, else `main`; remote runs use `main`) |
 | `TMUX_LOCAL_DELAY` / `RELAY_SEND_DELAY` | — | ms to wait before the submitting Enter (default 250; local / remote) |
 
 ## Layout
@@ -176,6 +176,7 @@ skills/
     scripts/ssh_safe_send.py       # quoting-safe tmux send (base64 path, remote)
     scripts/worktree_classifier.py # classify worktrees: safe-to-prune vs KEEP
     scripts/tmux_local.sh          # local-mode helper (same-host, no ssh)
+    scripts/tmux_remote.py         # run any tmux_local.sh command on the remote host
     references/tmux-local-mode.md  # local-mode mechanics + pipe-pane tee
   agent-task-monitor/
     SKILL.md
@@ -195,6 +196,8 @@ $EDITOR config.yaml    # fill in your ssh_target, repo_path, github_owner/repo
 
 # Safe send a brief to the builder pane (Unicode-safe) — remote mode:
 AGENT_SSH_TARGET=user@host python3 skills/remote-agent-relay/scripts/ssh_safe_send.py %15 'Open the PR now. Report the number + CI. Do NOT merge.'
+# ...or any tmux_local.sh command, run on the remote host (reorder, multi, status, ...):
+python3 skills/remote-agent-relay/scripts/tmux_remote.py reorder b1=0 b2=1 review=2
 # ...fan out to several remote builders in one ssh round-trip:
 python3 skills/remote-agent-relay/scripts/ssh_safe_send.py main:b1,main:b2 'Take slice 7. Open a PR. Do NOT merge.'
 # ...or local mode (no ssh, no env needed):
