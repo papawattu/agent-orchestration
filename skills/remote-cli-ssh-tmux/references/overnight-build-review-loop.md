@@ -58,7 +58,7 @@ Flag it to the owner — do not silently accept a self-merge.
 
 Run the worktree classifier (see `remote-agent-relay/scripts/worktree_classifier.py`):
 ```bash
-ssh <ssh_target> 'cd <repo_path> && python3 scripts/worktree_classifier.py'
+ssh <ssh_target> 'cd <repo_path> && python3 -' < remote-agent-relay/scripts/worktree_classifier.py
 ```
 Prune the safe list; keep the KEEP list. Report freed space.
 

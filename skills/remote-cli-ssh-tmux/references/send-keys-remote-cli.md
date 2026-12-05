@@ -21,25 +21,18 @@ by two quote layers (bash on the local side, bash on the remote side). The
 pattern:
 
 ```python
-import subprocess, tempfile, os, sys, base64
+import base64, subprocess, sys
 
-# 1. Write the remote script to a local temp file (Unicode-safe).
-with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False, encoding="utf-8") as f:
-    f.write(remote_script)
-    script_path = f.name
-try:
-    # 2. base64-encode it (no wrapping).
-    b64 = subprocess.run(
-        ["base64", "-w0", script_path], capture_output=True, check=True
-    ).stdout.decode().strip()
-finally:
-    os.unlink(script_path)
+# 1. base64 the script in-process (portable: GNU `base64 -w0` doesn't exist on macOS).
+b64 = base64.b64encode(remote_script.encode("utf-8")).decode("ascii")
 
-# 3. Ship it to the remote host, decode + run, clean up.
-target = os.environ.get("AGENT_SSH_TARGET")  # or load_config.target()
+# 2. Ship it to a private mktemp file on the remote host, run it, clean up
+#    (a fixed /tmp path would collide between concurrent sends).
+target = load_config.target()  # errors on an unset / placeholder ssh_target
 ssh_cmd = (
-    f"echo '{b64}' | base64 -d > /tmp/remote_script.sh "
-    f"&& bash /tmp/remote_script.sh && rm -f /tmp/remote_script.sh"
+    'f=$(mktemp) || exit 1; '
+    f"printf %s '{b64}' | base64 -d > \"$f\" && bash \"$f\"; "
+    'rc=$?; rm -f "$f"; exit $rc'
 )
 r = subprocess.run(["ssh", target, ssh_cmd], capture_output=True, text=True)
 print(r.stdout, end="")
@@ -48,22 +41,26 @@ if r.returncode != 0:
     sys.exit(r.returncode)
 ```
 
-The remote script itself uses `tmux send-keys -t <pane> -l "$BRIEF"` (literal
-mode — no key interpretation), so the decoded brief is sent byte-for-byte.
+For a **Python** script there's a simpler route: pipe it to the remote
+interpreter, `ssh <ssh_target> 'cd <repo_path> && python3 -' < script.py`.
+
+The remote script itself uses `tmux send-keys -t "$pane" -l -- "$BRIEF"`
+(literal mode — no key interpretation; `--` so a brief starting with `-` is
+still text), so the decoded brief is sent byte-for-byte.
 
 ## Rule 3: The safe-send for a single message
 
-For a single brief (not a multi-line script), the pattern is the same but the
-remote script is just the `tmux send-keys`:
+For a brief (not a multi-line script), use the bundled script — it builds the
+remote script above for you:
 
-```python
-# remote_script = f'tmux send-keys -t {pane} -l "$BRIEF"\n'
-#                + (f'tmux send-keys -t {pane} Enter\n' if accept_default else '')
-# where BRIEF is the base64-decoded brief.
+```bash
+python3 remote-agent-relay/scripts/ssh_safe_send.py <pane>[,<pane>...] '<brief>' [--noenter]
 ```
 
-See `remote-agent-relay/scripts/ssh_safe_send.py` for the full implementation
-with `--enter` / `--select` flags.
+It sends the text, settles (`RELAY_SEND_DELAY`, default 250 ms), then a real
+Enter — unless `--noenter`. Comma-separated panes fan the brief out in one ssh
+round-trip; an empty brief sends just an Enter (e.g. to accept a default).
+To pick a numbered menu option, send the option text: `ssh_safe_send.py %15 2`.
 
 ## Resolving pane ids
 

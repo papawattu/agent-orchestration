@@ -179,4 +179,5 @@ gated git op, or a real watch hit).
   "how's it going" side of this workflow).
 - **`agent-task-monitor`** — generic read-only status capture for any remote
   TUI.
-- **`github-pr-workflow`** — the PR lifecycle via `gh` / GitHub API.
+- **`github-pr-workflow`** (not bundled) — the PR lifecycle via `gh` /
+  GitHub API; use your agent's own or plain `gh`.

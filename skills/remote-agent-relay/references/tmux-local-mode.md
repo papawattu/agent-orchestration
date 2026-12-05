@@ -8,12 +8,12 @@ pane) and the builder/reviewer panes all live in one tmux session on one box.
 
 | Mode | Orchestrator location | Every action | Unicode briefs |
 |------|----------------------|--------------|----------------|
-| **ssh+tmux** (default) | Off-box (a different host) | ssh round-trip | base64 required |
-| **tmux-only** | On-box (same host, same or sibling session) | local `tmux` call | safe as-is |
+| **tmux-only** (default) | On-box (same host, same or sibling session) | local `tmux` call | safe as-is |
+| **ssh+tmux** | Off-box (a different host) | ssh round-trip | base64 required |
 
 Config toggle in `config.yaml`:
 ```yaml
-orchestrator: local     # local = tmux-only (same host)  |  remote = ssh+tmux (default)
+orchestrator: local     # local = tmux-only (same host, default)  |  remote = ssh+tmux
 ```
 Or override per-run with the `AGENT_ORCHESTRATOR` env var.
 
@@ -79,9 +79,10 @@ tmux_local.sh kill build
    tmux -L agents new-window -t main: -n build
    # then target with: tmux -L agents capture-pane -t main:build
    ```
-   Set `TMUX_LOCAL_SESSION=main` (or the socket via the tmux `-L` flag) to
-   match. The `tmux_local.sh` helper honours `TMUX_LOCAL_SESSION` for the
-   default session name.
+   `tmux_local.sh` calls plain `tmux` (the default socket), so for a
+   dedicated socket drive the panes with `tmux -L agents …` directly, or
+   point every tmux call at it with `TMUX_TMPDIR`. `TMUX_LOCAL_SESSION` sets
+   the session used for bare window names (default `main`).
 
 ## No-ssh send-keys is safe
 

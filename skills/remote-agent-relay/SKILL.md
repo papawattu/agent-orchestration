@@ -157,7 +157,7 @@ Classify the state from the live screen (same table as `agent-task-monitor`):
 
 Report to the owner in 2–4 lines: state, what it's doing (or waiting on),
 and the relevant tail. If the task produced a PR, include the PR number and
-the CI state (fetch the PR from the GitHub API — see `github-pr-workflow`).
+the CI state (`gh pr view <n>` / `gh pr checks <n>`, or your agent's PR skill).
 
 ## Handing a Brief to the Build Agent (write)
 
@@ -173,7 +173,8 @@ tmux_local.sh send build "Open the PR now. Report the number + CI. Do NOT merge.
 # Fan the same brief to every builder (each submitted):
 tmux_local.sh multi b1 b2 b3 -- "Take slice <id>. Build it, open a PR, report the number. Do NOT merge."
 # Insert the text WITHOUT submitting (e.g. to edit an in-progress line, or to
-# stage two half-lines): then submit deliberately with `enter`.
+# stage two half-lines): then submit deliberately with `enter`. `--noenter`
+# goes right after the window (or as the very last argument).
 tmux_local.sh send build --noenter "partial text here"
 tmux_local.sh enter build
 # Pick a numbered option from a menu (option string + Enter):
@@ -205,6 +206,8 @@ then a real Enter. Pass `--noenter` to insert without submitting.
 ```bash
 # Hand a brief to the builder pane (safe, Unicode ok, SUBMITTED):
 python3 scripts/ssh_safe_send.py <pane_id> 'Open the PR now. Report the PR number + CI, then stop. Do NOT merge.'
+# <pane_id> may also be a window target (main:build); comma-separate to fan out:
+python3 scripts/ssh_safe_send.py main:b1,main:b2 'Take slice <id>. Do NOT merge.'
 # Insert text without submitting (edit a mid-typed line / stage input):
 python3 scripts/ssh_safe_send.py <pane_id> 'partial text' --noenter
 # Slow-rendering TUI? Raise the settle: RELAY_SEND_DELAY=500 python3 ...
@@ -255,7 +258,7 @@ Scale the loop to **N parallel builders** sharing **one** reviewer. Each
 builder gets its own window; all fan out the same brief at once; the single
 reviewer reviews each PR independently.
 
-### 1. Rename + renumber at the START of the loop
+### 1. Rename at the START of the loop
 
 Names must be predictable before you start. Run this **once, at the top of the
 loop**, to name the builder windows `b1..bN` (in fan-out order) and keep
@@ -266,11 +269,12 @@ loop**, to name the builder windows `b1..bN` (in fan-out order) and keep
 tmux_local.sh reorder b1=0 b2=1 b3=2 review=3
 ```
 
-`reorder` renames in place by current index (collision-safe via a temp-name
-pass) and prints the resulting order. The first arg gets the lowest index, so
-`b1` is always the first builder, `review` is always last. If you add builders
-mid-loop, spawn them, then re-run `reorder` with the full set (append the new
-`bN=<idx>` before `review=<idx>`).
+`reorder` renames each window **by its current index** (`name=idx`) and
+prints the result. It validates every pair first and renames via temp names,
+so swapping two names is safe. It does **not** move windows — the tab order is
+whatever the indices already are, so pick `name=idx` pairs to match (e.g. give
+the builders the lower indices and `review` the highest). If you add builders
+mid-loop, spawn them, then re-run `reorder` with the full set.
 
 ### 2. Fan a brief out to all builders at once
 
@@ -315,9 +319,10 @@ done
   and restart **that** pane; the other builders keep going. (Owner decision.)
 
 **Remote mode equivalent:** `multi` and `reorder` are local-only (they drive a
-local tmux server). In remote mode, fan out with a loop of
-`ssh_safe_send.py <pane> <brief>` and rename with `ssh <target> 'tmux
-rename-window -t <idx> <name>'` — the same model, the ssh transport.
+local tmux server). In remote mode, fan out with one
+`ssh_safe_send.py main:b1,main:b2,main:b3 '<brief>'` (one ssh round-trip, each
+pane submitted) and rename with `ssh <target> 'tmux rename-window -t main:<idx>
+<name>'` — the same model, the ssh transport.
 
 ## Repo Tip Is the Source of Fact
 
@@ -342,21 +347,25 @@ accumulate and climb the host disk. Clean them with the classifier (see
 
 **Local mode (default):**
 ```bash
-cd <repo_path> && python3 /path/to/scripts/worktree_classifier.py
+cd <repo_path> && python3 /path/to/scripts/worktree_classifier.py [--base main]
 ```
-**Remote mode:**
+**Remote mode** (piped — nothing to install on the remote host):
 ```bash
-ssh <ssh_target> 'cd <repo_path> && python3 <path>/worktree_classifier.py'
+ssh <ssh_target> 'cd <repo_path> && python3 - [--base main]' < scripts/worktree_classifier.py
 ```
 
-The classifier prints which worktrees are **safe to prune** (merged into base,
-or squash-merged with the branch ref still holding the commit) vs **KEEP**
-(base-branch checkout, or a detached head not on base that may hold the only
-reachable copy of unpushed work). Prune the safe list (add the `ssh <ssh_target>`
-prefix in remote mode):
+The base branch defaults to `origin/HEAD` (else `main`, else `master`), not
+whatever happens to be checked out; override with `--base` or
+`AGENT_BASE_BRANCH`. The classifier prints which worktrees are **safe to
+prune** (clean, and merged into base or squash-merged as `<subject> (#N)` with
+the branch ref still holding the commit), **MISSING** (dir already gone —
+`git worktree prune`), and **KEEP** (the main worktree, a base checkout, any
+worktree with uncommitted/untracked changes, an unmerged branch, or a detached
+head not on base). Prune the safe list (add the `ssh <ssh_target>` prefix in
+remote mode):
 
 ```bash
-cd <repo_path> && git worktree remove --force <safe_path>
+cd <repo_path> && git worktree remove <safe_path>
 # If a worktree dir holds root-owned build artifacts and remove --force
 # returns permission-denied:
 sudo rm -rf <safe_path> && cd <repo_path> && git worktree prune
@@ -405,7 +414,7 @@ This is an owner decision — flag it, don't auto-restart the pane.
 - **Nested-SSH quoting.** A multi-line `bash`/`awk` script piped straight
   through `ssh '…'` gets mangled. Write the script to a local temp file,
   base64 it, and ship it (see `scripts/ssh_safe_send.py` for the pattern).
-  The worktree classifier uses the same pattern when shipped over ssh.
+  A Python script can simply be piped: `ssh <t> 'python3 -' < script.py`.
 
 - **Context budget.** A context/rate-limit notice means the agent is
   degraded, not finished. At ~80% ctx, flag for a fresh pane (owner decision).
@@ -414,7 +423,7 @@ This is an owner decision — flag it, don't auto-restart the pane.
 
 - **`agent-task-monitor`** — read-only status capture for any long-running
   remote TUI (the "how's it going" skill, generic).
-- **`github-pr-workflow`** — the PR lifecycle (create, CI, review, merge)
-  via `gh` / GitHub API.
+- **`github-pr-workflow`** (not bundled) — the PR lifecycle (create, CI,
+  review, merge) via `gh` / GitHub API; use your agent's own or plain `gh`.
 - **`remote-cli-ssh-tmux`** — the generic build→review loop for any CLI agent
   over ssh+tmux.
