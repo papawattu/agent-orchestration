@@ -17,7 +17,7 @@
 #   tmux_local.sh panes                           # list all panes (id/name/cmd)
 #   tmux_local.sh kill    <window>                # close the window
 #   tmux_local.sh multi   <win>... -- <brief...>  # fan one brief out to N windows
-#   tmux_local.sh reorder <name>=<idx>...         # rename windows by current index
+#   tmux_local.sh reorder <name>[=<idx>]...       # rename + move windows into this order
 #
 # <window> is a tmux target: a bare name ("build", "b1" -> <session>:<name>),
 # a qualified target ("main:build", "main:build.0"), or a pane id ("%15").
@@ -134,24 +134,58 @@ case "$cmd" in
     done
     ;;
   reorder)
-    # Rename windows BY THEIR CURRENT INDEX at the start of the loop so names
-    # are predictable: `reorder b1=0 b2=1 review=2`. It renames only — window
-    # indices (tab order) are not moved; pick the indices in the order you want.
-    [[ $# -lt 1 ]] && { echo "usage: tmux_local.sh reorder <name>=<idx>..." >&2; exit 2; }
-    # Validate all pairs first (fail before touching anything).
+    # Put windows in a fixed order at the START of the loop, so names and tab
+    # order are predictable: `reorder b1=0 b2=1 b3=2 review=3` or `reorder b1 b2 review`.
+    #   name=idx  rename the window currently at index idx to <name>
+    #   name      an existing window with that (unique) name
+    # The listed windows are then MOVED to the front in argument order; any
+    # other windows follow in their current order. Indices end up contiguous
+    # from the session's base-index. Everything is validated first.
+    [[ $# -lt 1 ]] && { echo "usage: tmux_local.sh reorder <name>[=<idx>]..." >&2; exit 2; }
+    TAB=$'\t'
+    win_fmt="#{window_index}${TAB}#{window_id}${TAB}#{window_name}"
+    listing="$(tmux list-windows -t "$SESSION" -F "$win_fmt")"
+    ids=(); names=()
     for p in "$@"; do
-      [[ "$p" =~ ^[^=]+=[0-9]+$ ]] || { echo "reorder: bad pair '$p' (want name=idx)" >&2; exit 2; }
-      tmux list-windows -t "$SESSION" -F '#{window_index}' | grep -qx "${p##*=}" \
-        || { echo "reorder: no window at index ${p##*=} in session $SESSION" >&2; exit 2; }
+      if [[ "$p" =~ ^([^=]+)=([0-9]+)$ ]]; then
+        name="${BASH_REMATCH[1]}"; idx="${BASH_REMATCH[2]}"
+        id="$(awk -F'\t' -v i="$idx" '$1 == i { print $2 }' <<<"$listing")"
+        [[ -n "$id" ]] || { echo "reorder: no window at index $idx in session $SESSION" >&2; exit 2; }
+      elif [[ -n "$p" && "$p" != *=* ]]; then
+        name="$p"
+        id="$(awk -F'\t' -v n="$name" '$3 == n { print $2 }' <<<"$listing")"
+        n_found=0; [[ -n "$id" ]] && n_found="$(wc -l <<<"$id" | tr -d ' ')"
+        [[ "$n_found" -eq 1 ]] \
+          || { echo "reorder: need exactly one window named '$name' in session $SESSION (found $n_found)" >&2; exit 2; }
+      else
+        echo "reorder: bad argument '$p' (want name or name=idx)" >&2; exit 2
+      fi
+      for seen in "${ids[@]+"${ids[@]}"}"; do
+        [[ "$seen" == "$id" ]] && { echo "reorder: '$p' names a window already listed" >&2; exit 2; }
+      done
+      ids+=("$id"); names+=("$name")
     done
-    # Two passes (temp names, then real) so swapping two names never leaves
-    # two windows sharing a name mid-way.
-    i=0
-    for p in "$@"; do
-      tmux rename-window -t "${SESSION}:${p##*=}" "__reorder_${i}__"; i=$((i+1))
+    # Rename by window id (stable), so no temp names are needed.
+    for k in "${!ids[@]}"; do
+      tmux rename-window -t "${ids[$k]}" "${names[$k]}"
     done
-    for p in "$@"; do
-      tmux rename-window -t "${SESSION}:${p##*=}" "${p%%=*}"
+    # Close any index gaps, then place every window with swaps. Swaps never
+    # leave a gap, so this is safe with `renumber-windows on`.
+    tmux move-window -r -t "$SESSION"
+    order=("${ids[@]}")
+    while IFS="$TAB" read -r _ id; do
+      listed=0
+      for seen in "${ids[@]}"; do [[ "$seen" == "$id" ]] && listed=1; done
+      [[ "$listed" -eq 1 ]] || order+=("$id")
+    done < <(tmux list-windows -t "$SESSION" -F "#{window_index}${TAB}#{window_id}")
+    base="$(tmux list-windows -t "$SESSION" -F '#{window_index}' | sort -n | head -n 1)"
+    for k in "${!order[@]}"; do
+      target=$((base + k))
+      cur="$(tmux list-windows -t "$SESSION" -F "#{window_index}${TAB}#{window_id}" \
+        | awk -F'\t' -v i="$target" '$1 == i { print $2 }')"
+      if [[ "$cur" != "${order[$k]}" ]]; then
+        tmux swap-window -d -s "${order[$k]}" -t "$cur"
+      fi
     done
     tmux list-windows -t "$SESSION" -F "  #{window_index}  #{window_name}  [#{pane_current_command}]"
     ;;

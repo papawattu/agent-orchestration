@@ -260,22 +260,27 @@ Scale the loop to **N parallel builders** sharing **one** reviewer. Each
 builder gets its own window; all fan out the same brief at once; the single
 reviewer reviews each PR independently.
 
-### 1. Rename at the START of the loop
+### 1. Rename + reorder at the START of the loop
 
-Names must be predictable before you start. Run this **once, at the top of the
-loop**, to name the builder windows `b1..bN` (in fan-out order) and keep
-`review` distinct:
+Names and tab order must be predictable before you start. Run this **once, at
+the top of the loop**, to name the builder windows `b1..bN` (in fan-out order)
+and keep `review` distinct:
 
 ```bash
-# e.g. three builders + one reviewer, already sitting at indices 0,1,2,3:
-tmux_local.sh reorder b1=0 b2=1 b3=2 review=3
+# Name the windows by their current index, then put them in this order:
+tmux_local.sh reorder b1=3 b2=0 b3=2 review=1
+# Windows that already have the right names: just put them in order:
+tmux_local.sh reorder b1 b2 b3 review
 ```
 
-`reorder` renames each window **by its current index** (`name=idx`) and
-prints the result. It validates every pair first and renames via temp names,
-so swapping two names is safe. It does **not** move windows — the tab order is
-whatever the indices already are, so pick `name=idx` pairs to match (e.g. give
-the builders the lower indices and `review` the highest). If you add builders
+Each argument is `name=idx` (rename the window currently at index `idx`) or a
+bare `name` (an existing window with that unique name). `reorder` then **moves**
+the listed windows to the front in argument order, so `b1` is always the
+first builder and `review` comes after the builders; any other windows (e.g.
+the orchestrator) follow in their existing order. Indices end up contiguous
+from the session's `base-index`, and it works with `renumber-windows on`.
+Every argument is validated before anything changes. If a reorder fails, the
+windows are left as they were. If you add builders
 mid-loop, spawn them, then re-run `reorder` with the full set.
 
 ### 2. Fan a brief out to all builders at once

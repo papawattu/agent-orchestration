@@ -169,6 +169,49 @@ class TmuxTest(unittest.TestCase):
         r = self.local("reorder", "x=9", check=False)
         self.assertEqual(r.returncode, 2)
 
+    def windows(self, session="main"):
+        out = self.tmux("list-windows", "-t", session, "-F", "#{window_index}=#{window_name}")
+        return out.splitlines()
+
+    def test_reorder_moves_windows(self):
+        # main: 0=build 1=review 2=orch 3=b1  ->  b1, build, review first; orch after.
+        self.tmux("new-window", "-t", "main:", "-n", "orch", "cat")
+        self.tmux("new-window", "-t", "main:", "-n", "b1", "cat")
+        build_id = self.tmux("display-message", "-p", "-t", "main:build", "#{window_id}").strip()
+        r = self.local("reorder", "b1", "build", "review")
+        self.assertEqual(self.windows(), ["0=b1", "1=build", "2=review", "3=orch"])
+        self.assertIn("0  b1", r.stdout)
+        # Windows are moved, not just renamed: the same window is now at index 1.
+        self.assertEqual(self.tmux("display-message", "-p", "-t", "main:1", "#{window_id}").strip(), build_id)
+
+    def test_reorder_rename_and_move_closes_gaps(self):
+        # Indices 0=build 1=review, plus 5=x and 7=y (gaps) -> rename by index and order.
+        self.tmux("new-window", "-t", "main:5", "-n", "x", "cat")
+        self.tmux("new-window", "-t", "main:7", "-n", "y", "cat")
+        self.local("reorder", "b2=7", "b1=5", "review")
+        self.assertEqual(self.windows(), ["0=b2", "1=b1", "2=review", "3=build"])
+
+    def test_reorder_respects_base_index_and_spaces(self):
+        self.tmux("set-option", "-t", "main", "base-index", "1")
+        self.tmux("new-window", "-t", "main:", "-n", "my agent", "cat")
+        self.local("reorder", "my agent", "review")
+        self.assertEqual(self.windows(), ["1=my agent", "2=review", "3=build"])
+
+    def test_reorder_with_renumber_windows_on(self):
+        self.tmux("set-option", "-t", "main", "renumber-windows", "on")
+        self.tmux("new-window", "-t", "main:", "-n", "c", "cat")
+        self.local("reorder", "c", "review", "build")
+        self.assertEqual(self.windows(), ["0=c", "1=review", "2=build"])
+
+    def test_reorder_errors_change_nothing(self):
+        self.tmux("new-window", "-t", "main:", "-n", "build", "cat")  # duplicate name
+        before = self.windows()
+        for args in (["missing"], ["build"], ["review", "review"], ["review", "r2=1"],
+                     ["=1"], ["x=9"]):
+            r = self.local("reorder", *args, check=False)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertEqual(self.windows(), before, args)
+
     def test_pipeon_path_with_space(self):
         log = Path(self.tmp.name) / "a log.txt"
         self.local("pipeon", "build", str(log))

@@ -197,7 +197,7 @@ $EDITOR config.yaml    # fill in your ssh_target, repo_path, github_owner/repo
 # Safe send a brief to the builder pane (Unicode-safe) — remote mode:
 AGENT_SSH_TARGET=user@host python3 skills/remote-agent-relay/scripts/ssh_safe_send.py %15 'Open the PR now. Report the number + CI. Do NOT merge.'
 # ...or any tmux_local.sh command, run on the remote host (reorder, multi, status, ...):
-python3 skills/remote-agent-relay/scripts/tmux_remote.py reorder b1=0 b2=1 review=2
+python3 skills/remote-agent-relay/scripts/tmux_remote.py reorder b1 b2 review
 # ...fan out to several remote builders in one ssh round-trip:
 python3 skills/remote-agent-relay/scripts/ssh_safe_send.py main:b1,main:b2 'Take slice 7. Open a PR. Do NOT merge.'
 # ...or local mode (no ssh, no env needed):
