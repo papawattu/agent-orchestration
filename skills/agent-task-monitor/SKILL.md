@@ -22,9 +22,9 @@ unless the user explicitly asks you to answer a prompt.
 
 > **Generic:** this skill does not assume any particular agent product. It
 > works for any long-running TUI the agent runs in tmux (a build agent, a
-> coding agent, a REPL, a wizard). The completion markers in
-> `scripts/capture.sh` are agent-agnostic; adapt them if you watch a different
-> TUI.
+> coding agent, a REPL, a wizard). `scripts/capture.sh` only captures; the
+> state is judged from the screen using the table below — adapt the tells if
+> you watch a TUI with different spinners/prompts.
 
 ## When to Use
 
@@ -43,8 +43,9 @@ unless the user explicitly asks you to answer a prompt.
   the `AGENT_SSH_TARGET` env var.
 - A tmux session on the host (default `main`) with a window running the
   agent's TUI.
-- The helper `scripts/capture.sh` (bundled, remote mode) — auto-detects the
-  agent window.
+- The helper `scripts/capture.sh` (bundled) — auto-detects the agent window:
+  the first one named `build`, `b<N>`, `agent` or `coding`, else `review`,
+  else the session's first window. Pass a target to be explicit.
 
 ## How to Run
 
@@ -114,7 +115,7 @@ agent input and re-capture to confirm it took:
 
 **Local mode (default):**
 ```bash
-tmux_local.sh send <window> "y" && tmux_local.sh enter <window>   # type then Enter
+tmux_local.sh send <window> "y"                                   # type + Enter (send submits)
 tmux_local.sh enter <window>                                      # bare Enter
 tmux_local.sh interrupt <window>                                  # C-c
 ```

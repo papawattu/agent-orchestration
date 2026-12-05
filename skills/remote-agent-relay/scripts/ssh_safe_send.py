@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send a tmux message to a pane on the remote host via ssh, quoting-safely.
+"""Send a tmux message to pane(s) on the remote host via ssh, quoting-safely.
 
 Why: a message containing em-dashes / arrows / middle-dots inside a nested
 `ssh '... tmux send-keys ...'` breaks the outer bash quoting (syntax error) and
@@ -13,89 +13,114 @@ Pass --noenter to insert the text without submitting (e.g. to edit a line the
 agent is mid-typing). Settle is 250 ms; override with RELAY_SEND_DELAY (ms)
 or RELAY_SEND_DELAY=0 to disable (use a higher value for slow-rendering TUIs).
 
-The remote target is read from the shared config (see load_config.py):
+The remote target is read from the shared config (see scripts/load_config.py):
     ssh_target  -> env AGENT_SSH_TARGET  >  config.yaml  >  config.example.yaml
-Keep plain-ASCII hyphens (-) in any inline message you type by hand; reserve
-Unicode for this scripted path.
+If this skill was copied away from the repo (so load_config.py can't be
+found), AGENT_SSH_TARGET must be set. A placeholder target is an error.
 
 Usage:
-  python3 ssh_safe_send.py <pane_id> <message> [--noenter]
+  python3 ssh_safe_send.py <pane>[,<pane>...] <message> [--noenter]
 
-  <pane_id>   tmux pane id (e.g. %15). Resolve it live with:
+  <pane>      tmux target on the remote host: a pane id (%15) or a window
+              target (main:build). Comma-separate several to fan one brief out
+              to N builders in a single ssh round-trip. Resolve pane ids live:
                 ssh <ssh_target> 'tmux list-panes -s -F "#{pane_id} #{window_name} #{pane_current_command}"'
   <message>   the brief/instruction (may contain Unicode; it's base64'd).
-  --noenter   insert the text WITHOUT a trailing Enter (submit it yourself later
-              with `ssh <t> 'tmux send-keys -t <pane> Enter'`, or a second call
-              with an empty message + no --noenter).
+              An empty message with no --noenter sends just an Enter.
+  --noenter   insert the text WITHOUT a trailing Enter.
 
 Examples:
-  # Hand a brief to the builder pane (safe, Unicode ok, SUBMITTED):
   python3 ssh_safe_send.py %15 'Open the PR now. Report the PR number + CI, then stop. Do NOT merge.'
-
-  # Insert text without submitting (edit a mid-typed line / stage input):
+  python3 ssh_safe_send.py main:b1,main:b2,main:b3 'Take slice 7. Open a PR. Do NOT merge.'
   python3 ssh_safe_send.py %15 'partial text' --noenter
 """
+import base64
 import os
+import shlex
 import subprocess
 import sys
-import tempfile
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import load_config  # noqa: E402
+from pathlib import Path
 
 
-def main():
-    args = sys.argv[1:]
+def _load_target() -> str:
+    """ssh_target via the shared loader if reachable, else AGENT_SSH_TARGET."""
+    here = Path(__file__).resolve().parent
+    for d in [here, *(p / "scripts" for p in here.parents)]:
+        if (d / "load_config.py").is_file():
+            sys.path.insert(0, str(d))
+            import load_config  # noqa: E402
+
+            return load_config.target()
+    env = os.environ.get("AGENT_SSH_TARGET", "")
+    if not env:
+        raise ValueError(
+            "load_config.py not found and AGENT_SSH_TARGET is unset; "
+            "export AGENT_SSH_TARGET=user@host"
+        )
+    return env
+
+
+def build_remote_script(panes, msg: str, noenter: bool, settle_ms: int) -> str:
+    """The bash script run on the remote host (exposed for tests)."""
+    b64 = base64.b64encode(msg.encode("utf-8")).decode("ascii")
+    quoted = " ".join(shlex.quote(p) for p in panes)
+    lines = [
+        "set -euo pipefail",
+        # Append a sentinel so $(...) doesn't strip trailing newlines.
+        f"BRIEF=$(printf %s '{b64}' | base64 -d; printf x)",
+        'BRIEF="${BRIEF%x}"',
+        f"for pane in {quoted}; do",
+        '  if [ -n "$BRIEF" ]; then tmux send-keys -t "$pane" -l -- "$BRIEF"; fi',
+    ]
+    if not noenter:
+        if settle_ms > 0:
+            lines.append(f"  sleep {settle_ms / 1000:.3f}")
+        lines.append('  tmux send-keys -t "$pane" Enter')
+    lines.append("done")
+    return "\n".join(lines) + "\n"
+
+
+def build_ssh_command(script: str) -> str:
+    """Ship the script base64'd to a private mktemp file, run it, clean up."""
+    b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    return (
+        'f=$(mktemp) || exit 1; '
+        f"printf %s '{b64}' | base64 -d > \"$f\" && bash \"$f\"; "
+        'rc=$?; rm -f "$f"; exit $rc'
+    )
+
+
+def main(argv=None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
     noenter = "--noenter" in args
     args = [a for a in args if a != "--noenter"]
-    if len(args) < 2:
+    if len(args) != 2:
         sys.stderr.write(__doc__)
-        sys.exit(2)
-    pane, msg = args[0], args[1]
-    target = load_config.target()
-    # Settle (ms) before the trailing Enter, so a long brief's newline doesn't
-    # interleave mid-line before the TUI has parsed the preceding characters.
-    settle = int(os.environ.get("RELAY_SEND_DELAY", "250"))
-
-    # Write the brief to a local temp file (Unicode-safe; the base64 hop is
-    # what protects it from the nested-ssh quoting trap).
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        f.write(msg)
-        brief_path = f.name
+        return 2
+    panes = [p for p in args[0].split(",") if p]
+    msg = args[1]
+    if not panes:
+        sys.stderr.write("no pane given\n")
+        return 2
+    if noenter and not msg:
+        sys.stderr.write("nothing to send (empty message with --noenter)\n")
+        return 2
     try:
-        b64 = subprocess.run(
-            ["base64", "-w0", brief_path], capture_output=True, check=True
-        ).stdout.decode().strip()
-    finally:
-        os.unlink(brief_path)
+        settle = int(os.environ.get("RELAY_SEND_DELAY", "250"))
+        target = _load_target()
+    except ValueError as e:  # ConfigError subclasses ValueError
+        sys.stderr.write(f"ssh_safe_send: {e}\n")
+        return 2
 
-    # Remote script: decode the brief, send it with send-keys -l (literal —
-    # no key interpretation), then — UNLESS --noenter — settle + a real Enter.
-    remote = (
-        "#!/usr/bin/env bash\nset -euo pipefail\n"
-        f"BRIEF=$(echo '{b64}' | base64 -d)\n"
-        f"tmux send-keys -t {pane} -l \"$BRIEF\"\n"
+    script = build_remote_script(panes, msg, noenter, max(settle, 0))
+    r = subprocess.run(
+        ["ssh", target, build_ssh_command(script)], capture_output=True, text=True
     )
-    if not noenter:
-        if settle > 0:
-            remote += f"sleep 0.{max(settle // 10, 1)}\n" if settle < 1000 else f"sleep {settle / 1000:.3f}\n"
-        remote += f"tmux send-keys -t {pane} Enter\n"
-
-    # Ship the script base64'd and run it on the remote host (same quoting-safe
-    # pattern as the worktree classifier).
-    script_b64 = subprocess.run(
-        ["base64", "-w0"], input=remote.encode(), capture_output=True, check=True
-    ).stdout.decode().strip()
-    ssh_cmd = (
-        f"echo '{script_b64}' | base64 -d > /tmp/relay_send.sh "
-        f"&& bash /tmp/relay_send.sh && rm -f /tmp/relay_send.sh"
-    )
-    r = subprocess.run(["ssh", target, ssh_cmd], capture_output=True, text=True)
     sys.stdout.write(r.stdout)
     if r.returncode != 0:
         sys.stderr.write(r.stderr)
-        sys.exit(r.returncode)
+    return r.returncode
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
