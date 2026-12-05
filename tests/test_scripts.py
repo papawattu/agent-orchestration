@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RELAY = ROOT / "skills" / "remote-agent-relay" / "scripts"
 TMUX_LOCAL = RELAY / "tmux_local.sh"
 SAFE_SEND = RELAY / "ssh_safe_send.py"
+TMUX_REMOTE = RELAY / "tmux_remote.py"
 CLASSIFIER = RELAY / "worktree_classifier.py"
 CAPTURE = ROOT / "skills" / "agent-task-monitor" / "scripts" / "capture.sh"
 
@@ -198,6 +199,55 @@ class TmuxTest(unittest.TestCase):
         r = self.safe_send("main:build", "x", env=env)
         self.assertEqual(r.returncode, 2)
         self.assertIn("not set", r.stderr)
+
+    def test_defaults_to_callers_session(self):
+        # Simulate running inside tmux, from a pane in session "agents".
+        self.tmux("new-session", "-d", "-s", "agents", "-n", "build", "-x", "200", "cat")
+        sock = self.tmux("display-message", "-p", "-t", "main:", "#{socket_path}").strip()
+        pane = self.tmux("display-message", "-p", "-t", "agents:build", "#{pane_id}").strip()
+        inside = dict(self.env, TMUX=f"{sock},0,0", TMUX_PANE=pane)
+        run(["bash", str(TMUX_LOCAL), "send", "build", "to-agents"], env=inside)
+        self.assertEqual(self.wait_count("agents:build", "to-agents", 2), 2)
+        self.assertEqual(self.screen("main:build").count("to-agents"), 0)
+        # An explicit TMUX_LOCAL_SESSION still wins; outside tmux it's "main".
+        run(["bash", str(TMUX_LOCAL), "send", "build", "to-main"],
+            env=dict(inside, TMUX_LOCAL_SESSION="main"))
+        self.local("send", "build", "outside")
+        self.assertEqual(self.wait_count("main:build", "to-main", 2), 2)
+        self.assertEqual(self.wait_count("main:build", "outside", 2), 2)
+
+    # tmux_remote.py (ssh stubbed) -----------------------------------------
+    def remote(self, *args, env=None):
+        return run([sys.executable, str(TMUX_REMOTE), *args], env=env or self.env, check=False)
+
+    def test_remote_reorder(self):
+        r = self.remote("reorder", "review=0", "build=1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        names = self.tmux("list-windows", "-t", "main", "-F", "#{window_index}=#{window_name}")
+        self.assertEqual(names.split(), ["0=review", "1=build"])
+        self.assertIn("0  review", r.stdout)  # the listing comes back over ssh
+        self.assertEqual(self.remote("reorder", "x=9").returncode, 2)
+
+    def test_remote_multi_unicode_quotes(self):
+        brief = "it's \"done\" — → · $HOME `x`"
+        r = self.remote("multi", "build", "review", "--", brief)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for t in ("main:build", "main:review"):
+            self.assertEqual(self.wait_count(t, brief, 2), 2)
+
+    def test_remote_forwards_session_and_errors(self):
+        self.tmux("rename-session", "-t", "main", "agents")
+        env = dict(self.env, TMUX_LOCAL_SESSION="agents")
+        self.assertEqual(self.remote("reorder", "b1=0", env=env).returncode, 0)
+        names = self.tmux("list-windows", "-t", "agents", "-F", "#{window_name}")
+        self.assertEqual(names.split()[0], "b1")
+        r = self.remote("bogus")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unknown command", r.stderr)
+
+    def test_remote_rejects_placeholder(self):
+        env = dict(self.env, AGENT_SSH_TARGET="user@your-host")
+        self.assertEqual(self.remote("panes", env=env).returncode, 2)
 
     # capture.sh -------------------------------------------------------------
     def test_capture_autodetects_build_window(self):

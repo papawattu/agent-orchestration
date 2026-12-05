@@ -82,7 +82,8 @@ tmux_local.sh kill build
    `tmux_local.sh` calls plain `tmux` (the default socket), so for a
    dedicated socket drive the panes with `tmux -L agents …` directly, or
    point every tmux call at it with `TMUX_TMPDIR`. `TMUX_LOCAL_SESSION` sets
-   the session used for bare window names (default `main`).
+   the session used for bare window names (default: the session
+   `tmux_local.sh` is called from, else `main`).
 
 ## No-ssh send-keys is safe
 

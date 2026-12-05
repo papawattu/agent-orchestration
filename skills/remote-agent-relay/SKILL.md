@@ -66,8 +66,10 @@ The user is the **owner** and gates every merge / destructive step.
 **Local mode (default):**
 - tmux installed on the host where the agents run (the same host as the
   orchestrator).
-- A tmux session (default `main`) with a **build** window and a **review**
-  window.
+- A tmux session with a **build** window and a **review** window. Bare
+  window names resolve in the session `tmux_local.sh` is called from (so an
+  orchestrator window drives its siblings), else `main`; override with
+  `TMUX_LOCAL_SESSION`.
 - The repo lives at `repo_path` (config) on that host.
 
 **Remote mode:**
@@ -318,11 +320,18 @@ done
 - **Fresh-builder budget is per-pane.** When one builder hits ~80% ctx, flag it
   and restart **that** pane; the other builders keep going. (Owner decision.)
 
-**Remote mode equivalent:** `multi` and `reorder` are local-only (they drive a
-local tmux server). In remote mode, fan out with one
-`ssh_safe_send.py main:b1,main:b2,main:b3 '<brief>'` (one ssh round-trip, each
-pane submitted) and rename with `ssh <target> 'tmux rename-window -t main:<idx>
-<name>'` — the same model, the ssh transport.
+**Remote mode equivalent:** `scripts/tmux_remote.py` runs any `tmux_local.sh`
+command on the remote host in one ssh round-trip — same commands, same
+arguments (the script is streamed to `ssh <target> bash -s`, so briefs never
+pass through the remote shell's quoting):
+
+```bash
+python3 scripts/tmux_remote.py reorder b1=0 b2=1 b3=2 review=3
+python3 scripts/tmux_remote.py multi b1 b2 b3 -- "Take slice <id>. Do NOT merge."
+python3 scripts/tmux_remote.py back b2 40
+```
+
+`TMUX_LOCAL_SESSION` / `TMUX_LOCAL_DELAY` set locally are forwarded.
 
 ## Repo Tip Is the Source of Fact
 

@@ -23,11 +23,18 @@
 # a qualified target ("main:build", "main:build.0"), or a pane id ("%15").
 # Window names are stable; pane ids churn — prefer names.
 #
-# Env: TMUX_LOCAL_SESSION (default "main") — session for bare names.
+# Env: TMUX_LOCAL_SESSION — session for bare names. Default: the session this
+#        script is running in (when called from inside tmux), else "main".
 #      TMUX_LOCAL_DELAY   (ms, default 250) — settle before the trailing Enter.
 set -euo pipefail
 
-SESSION="${TMUX_LOCAL_SESSION:-main}"
+# Session for bare window names: explicit override, else the caller's own
+# session (so an orchestrator window drives its sibling windows), else "main".
+SESSION="${TMUX_LOCAL_SESSION:-}"
+if [[ -z "$SESSION" && -n "${TMUX:-}" && -n "${TMUX_PANE:-}" ]]; then
+  SESSION="$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null || true)"
+fi
+SESSION="${SESSION:-main}"
 # `send-keys -l` injects the whole line into the pane's input buffer in one
 # shot; for long briefs the Enter can arrive before the TUI has parsed the
 # preceding characters. A short settle fixes that. TMUX_LOCAL_DELAY=0 disables.
@@ -67,7 +74,12 @@ send_into() {
 }
 
 usage() {
-  awk 'NR==1{next} /^#/{sub(/^# ?/, ""); print; next} {exit}' "$0"
+  # $0 isn't a file when streamed over ssh (`bash -s`, via tmux_remote.py).
+  if [[ -f "$0" ]]; then
+    awk 'NR==1{next} /^#/{sub(/^# ?/, ""); print; next} {exit}' "$0"
+  else
+    echo "usage: see the header of tmux_local.sh"
+  fi
 }
 
 cmd="${1:-help}"; shift || true
